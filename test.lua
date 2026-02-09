@@ -1,504 +1,426 @@
 -- obf key
--- Key System Lua Script
--- Compatible with most Roblox exploits (Synapse X, ScriptWare, KRNL, etc.)
-
--- ==================== CONFIGURATION ====================
+-- ==================== CONFIG - THAY ĐỔI Ở ĐÂY ====================
 local Config = {
-    API_URL = "http://localhost:8000/api/validate",
-    API_KEY = "DOGCRACKER",
-    KEY_LENGTH = 70,
+    API_URL = "http://localhost:3000/validate",  -- URL API server
+    API_KEY = "DOGCRACKER_SECRET_KEY",            -- API Key (phải khớp với server)
+    PRODUCT_ID = "MY_PRODUCT_001",               -- Mã sản phẩm của bạn
     
-    -- Messages (customize these)
-    Messages = {
-        InvalidKey = "❌ Invalid key!",
-        KeyBlacklisted = "🚫 Your key is blacklisted! Contact admin.",
-        KeyExpired = "⏰ Your key has expired!",
-        HWIDMismatch = "💻 Hardware ID mismatch!",
-        HWIDRequired = "🔒 HWID is required for this key!",
-        MaxUsesReached = "🔚 Maximum uses reached!",
-        APIError = "🌐 API connection failed!",
-        Success = "✅ Key validated successfully!",
-        Welcome = "Welcome to Premium Script!"
-    },
-    
-    -- Features based on plan
-    Features = {
-        basic = {"ESP", "Aimbot"},
-        premium = {"ESP", "Aimbot", "AutoFarm", "Fly"},
-        vip = {"ESP", "Aimbot", "AutoFarm", "Fly", "GodMode", "Speed"},
-        ultimate = {"ESP", "Aimbot", "AutoFarm", "Fly", "GodMode", "Speed", "Noclip", "Teleport"}
-    },
-    
-    -- UI Configuration
-    UI = {
-        Title = "🔑 Key System v1.0",
-        Color = Color3.fromRGB(0, 170, 255),
-        Position = UDim2.new(0.5, -150, 0.5, -100)
+    -- Các message hiển thị khi lỗi
+    ErrorMessages = {
+        INVALID_KEY = "❌ Invalid key!",
+        HWID_MISMATCH = "💻 Hardware ID mismatch!",
+        KEY_EXPIRED = "⏰ Key has expired!",
+        KEY_BLACKLISTED = "🚫 Key is blacklisted!",
+        MAX_USES = "🔚 Maximum uses reached!",
+        API_ERROR = "🌐 API connection failed!"
     }
 }
 
--- ==================== HWID GENERATION ====================
-local HWIDFunctions = {
-    -- Method 1: Hardware-based (more secure)
-    GetHardwareID = function()
-        if syn and syn.crypt then
-            -- Synapse X
-            local hardware = syn.crypt.hash("md5", tostring(os.time()) .. tostring(game:GetService("RbxAnalyticsService"):GetClientId()))
-            return hardware
-        elseif identifyexecutor then
-            -- Other exploits with identifyexecutor
-            local data = tostring(identifyexecutor()) .. tostring(game.Players.LocalPlayer.UserId)
-            local hash = ""
-            for i = 1, #data do
-                hash = hash .. string.format("%02x", string.byte(data, i))
-            end
-            return hash
-        else
-            -- Fallback method
-            local identifiers = {
-                game:GetService("RbxAnalyticsService"):GetClientId(),
-                game.Players.LocalPlayer.UserId,
-                os.time()
-            }
-            local combined = table.concat(identifiers, "-")
-            local hash = ""
-            for i = 1, #combined do
-                hash = hash .. string.format("%02x", string.byte(combined, i))
-            end
-            return string.sub(hash, 1, 32)
-        end
-    end,
-    
-    -- Method 2: Simple HWID (less secure but compatible)
-    GetSimpleHWID = function()
-        local identifiers = {
-            game:GetService("RbxAnalyticsService"):GetClientId(),
-            game.Players.LocalPlayer.UserId
-        }
-        return game:GetService("HttpService"):GenerateGUID(false)
-    end
-}
+-- ==================== HWID SYSTEM ====================
+local HWID = {}
 
-local HWID = HWIDFunctions.GetHardwareID()
-if not HWID or HWID == "" then
-    HWID = HWIDFunctions.GetSimpleHWID()
+-- Phương pháp chính để lấy HWID ổn định
+HWID.Get = function()
+    local hwid_cache = "hwid_storage"
+    
+    -- Thử đọc HWID từ cache trước
+    if readfile and isfile and isfile(hwid_cache) then
+        local cached = readfile(hwid_cache)
+        if cached and #cached > 10 then
+            return cached
+        end
+    end
+    
+    -- Tạo HWID mới dựa trên nhiều yếu tố
+    local identifiers = {}
+    
+    -- 1. Client ID của Roblox
+    pcall(function()
+        table.insert(identifiers, game:GetService("RbxAnalyticsService"):GetClientId() or "unknown")
+    end)
+    
+    -- 2. User ID
+    pcall(function()
+        table.insert(identifiers, tostring(game.Players.LocalPlayer.UserId))
+    end)
+    
+    -- 3. Thời gian hệ thống
+    table.insert(identifiers, tostring(os.time()))
+    
+    -- 4. Random seed
+    table.insert(identifiers, tostring(math.random(1, 999999)))
+    
+    -- 5. Tên executor (nếu có)
+    if identifyexecutor then
+        table.insert(identifiers, identifyexecutor() or "unknown_exec")
+    end
+    
+    -- Kết hợp và hash
+    local combined = table.concat(identifiers, "|")
+    local hash = ""
+    
+    -- Tạo hash đơn giản
+    for i = 1, #combined do
+        local byte = string.byte(combined, i)
+        hash = hash .. string.format("%02x", byte)
+    end
+    
+    -- Giới hạn độ dài
+    local final_hwid = string.sub(hash, 1, 32)
+    
+    -- Lưu cache nếu có thể
+    if writefile then
+        pcall(function()
+            writefile(hwid_cache, final_hwid)
+        end)
+    end
+    
+    return final_hwid
 end
 
-print("[KEY SYSTEM] HWID Generated:", HWID)
-
--- ==================== HTTP REQUEST FUNCTION ====================
-local function HTTPRequest(url, method, headers, body)
+-- ==================== API REQUEST ====================
+local function HttpRequest(url)
     local success, result = pcall(function()
+        -- Synapse X
         if syn and syn.request then
-            -- Synapse X
             local response = syn.request({
                 Url = url,
-                Method = method,
-                Headers = headers or {},
-                Body = body
+                Method = "GET",
+                Headers = {}
             })
-            return response.Body, response.Success, response.StatusCode
-        elseif request then
-            -- Other exploits (KRNL, ScriptWare)
+            return response.Body, response.Success
+        end
+        
+        -- KRNL, Fluxus, và các executor khác
+        if request then
             local response = request({
                 Url = url,
-                Method = method,
-                Headers = headers or {},
-                Body = body
+                Method = "GET"
             })
-            return response.Body, response.Success, response.StatusCode
-        else
-            -- Standard HttpService (may be blocked)
-            local http = game:GetService("HttpService")
-            if method == "GET" then
-                return http:GetAsync(url, true), true, 200
-            end
+            return response.Body, response.Success
         end
+        
+        -- Fallback: HttpService (có thể bị block)
+        return game:HttpGet(url, true), true
     end)
     
     if success then
         return result
-    else
-        return nil, false, 0
     end
+    return nil, false
 end
 
--- ==================== KEY VALIDATION FUNCTION ====================
-local function ValidateKey(key)
-    if #key ~= Config.KEY_LENGTH then
-        return false, Config.Messages.InvalidKey
+-- ==================== LICENSE VALIDATION ====================
+local function ValidateLicense(key)
+    -- 1. Lấy HWID
+    local hwid = HWID.Get()
+    
+    -- 2. Tạo URL request
+    local requestUrl = string.format("%s?key=%s&hwid=%s&product=%s&apikey=%s",
+        Config.API_URL,
+        key,
+        hwid,
+        Config.PRODUCT_ID,
+        Config.API_KEY
+    )
+    
+    print("[License] Validating... HWID:", hwid)
+    print("[License] Request URL:", string.sub(requestUrl, 1, 100) .. "...")
+    
+    -- 3. Gửi request đến API
+    local responseBody, success = HttpRequest(requestUrl)
+    
+    if not responseBody or not success then
+        return false, Config.ErrorMessages.API_ERROR
     end
     
-    -- Build API URL with parameters
-    local url = Config.API_URL .. "?key=" .. key .. "&hwid=" .. HWID .. "&apikey=" .. Config.API_KEY
-    print("[KEY SYSTEM] Validating key...")
-    print("[KEY SYSTEM] URL:", url)
-    
-    -- Make API request
-    local body, success, status = HTTPRequest(url, "GET")
-    
-    if not success or status ~= 200 then
-        print("[KEY SYSTEM] API Error:", status)
-        return false, Config.Messages.APIError
-    end
-    
-    -- Parse JSON response
-    local response
+    -- 4. Parse JSON response
+    local data
     pcall(function()
-        response = game:GetService("HttpService"):JSONDecode(body)
+        data = game:GetService("HttpService"):JSONDecode(responseBody)
     end)
     
-    if not response then
-        return false, Config.Messages.APIError
+    if not data then
+        return false, "Invalid server response"
     end
     
-    print("[KEY SYSTEM] Response:", body)
-    
-    if response.valid then
-        -- Key is valid
+    -- 5. Kiểm tra kết quả
+    if data.success and data.valid then
+        -- THÀNH CÔNG: Trả về thông tin license
         return true, {
-            message = Config.Messages.Success,
-            plan = response.plan,
-            features = Config.Features[response.plan] or Config.Features.basic,
-            days_left = response.days_left,
-            username = response.username,
-            uses = response.uses,
-            max_uses = response.max_uses
+            plan = data.plan or "basic",
+            expires = data.expires_at,
+            features = data.features or {},
+            message = data.message or "License activated!",
+            raw = data -- Dữ liệu gốc từ server
         }
     else
-        -- Key validation failed
-        local errorMessage = response.message or Config.Messages.InvalidKey
+        -- THẤT BẠI: Trả về message lỗi
+        local errorMsg = data.message or Config.ErrorMessages.INVALID_KEY
         
-        -- Map error codes to messages
-        local errorMap = {
-            ["HWID_MISMATCH"] = Config.Messages.HWIDMismatch,
-            ["KEY_BLACKLISTED"] = Config.Messages.KeyBlacklisted,
-            ["KEY_EXPIRED"] = Config.Messages.KeyExpired,
-            ["HWID_REQUIRED"] = Config.Messages.HWIDRequired,
-            ["MAX_USES_REACHED"] = Config.Messages.MaxUsesReached
-        }
-        
-        if response.error_code and errorMap[response.error_code] then
-            errorMessage = errorMap[response.error_code]
+        -- Map error code sang message đẹp hơn
+        if data.message then
+            if data.message:find("HWID") or data.message:find("hardware") then
+                errorMsg = Config.ErrorMessages.HWID_MISMATCH
+            elseif data.message:find("expired") then
+                errorMsg = Config.ErrorMessages.KEY_EXPIRED
+            elseif data.message:find("blacklist") then
+                errorMsg = Config.ErrorMessages.KEY_BLACKLISTED
+            elseif data.message:find("Maximum uses") then
+                errorMsg = Config.ErrorMessages.MAX_USES
+            end
         end
         
-        return false, errorMessage
+        return false, errorMsg
     end
 end
 
--- ==================== UI CREATION ====================
-local function CreateUI()
-    -- Create main screen GUI
-    local Player = game.Players.LocalPlayer
-    local PlayerGui = Player:WaitForChild("PlayerGui")
+-- ==================== KEY INPUT METHODS ====================
+
+-- Phương pháp 1: Hardcoded key (sau khi obfuscate)
+local function UseHardcodedKey()
+    -- KEY CỦA BẠN - thay thế bằng key thật
+    local userKey = "YOUR_70_CHARACTER_KEY_HERE"
     
-    -- Clear existing UI
-    for _, gui in pairs(PlayerGui:GetChildren()) do
-        if gui.Name == "KeySystemUI" then
-            gui:Destroy()
+    if #userKey < 10 then
+        -- Nếu key chưa được thay thế, hiển thị UI nhập key
+        return UseUIKeyInput()
+    end
+    
+    return userKey
+end
+
+-- Phương pháp 2: Hiển thị UI nhập key
+local function UseUIKeyInput()
+    local player = game.Players.LocalPlayer
+    local gui = player:WaitForChild("PlayerGui")
+    
+    -- Xóa UI cũ nếu có
+    for _, v in pairs(gui:GetChildren()) do
+        if v.Name == "KeySystemUI" then
+            v:Destroy()
         end
     end
     
-    -- Create ScreenGui
-    local ScreenGui = Instance.new("ScreenGui")
-    ScreenGui.Name = "KeySystemUI"
-    ScreenGui.Parent = PlayerGui
-    ScreenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+    -- Tạo ScreenGui
+    local screenGui = Instance.new("ScreenGui")
+    screenGui.Name = "KeySystemUI"
+    screenGui.Parent = gui
     
-    -- Main Frame
-    local MainFrame = Instance.new("Frame")
-    MainFrame.Name = "MainFrame"
-    MainFrame.Size = UDim2.new(0, 400, 0, 300)
-    MainFrame.Position = Config.UI.Position
-    MainFrame.BackgroundColor3 = Color3.fromRGB(30, 30, 40)
-    MainFrame.BorderSizePixel = 0
-    MainFrame.Parent = ScreenGui
+    -- Tạo Frame chính
+    local mainFrame = Instance.new("Frame")
+    mainFrame.Size = UDim2.new(0, 400, 0, 250)
+    mainFrame.Position = UDim2.new(0.5, -200, 0.5, -125)
+    mainFrame.BackgroundColor3 = Color3.fromRGB(30, 30, 40)
+    mainFrame.BorderSizePixel = 0
+    mainFrame.Parent = screenGui
     
-    local UICorner = Instance.new("UICorner")
-    UICorner.CornerRadius = UDim.new(0, 8)
-    UICorner.Parent = MainFrame
+    local corner = Instance.new("UICorner")
+    corner.CornerRadius = UDim.new(0, 12)
+    corner.Parent = mainFrame
     
     -- Title
-    local Title = Instance.new("TextLabel")
-    Title.Name = "Title"
-    Title.Text = Config.UI.Title
-    Title.Size = UDim2.new(1, 0, 0, 50)
-    Title.Position = UDim2.new(0, 0, 0, 0)
-    Title.BackgroundColor3 = Config.UI.Color
-    Title.TextColor3 = Color3.fromRGB(255, 255, 255)
-    Title.Font = Enum.Font.GothamBold
-    Title.TextSize = 20
-    Title.Parent = MainFrame
+    local title = Instance.new("TextLabel")
+    title.Text = "🔑 ACTIVATE LICENSE"
+    title.Size = UDim2.new(1, 0, 0, 50)
+    title.BackgroundColor3 = Color3.fromRGB(0, 100, 200)
+    title.TextColor3 = Color3.new(1, 1, 1)
+    title.Font = Enum.Font.GothamBold
+    title.TextSize = 20
+    title.Parent = mainFrame
     
-    local TitleCorner = Instance.new("UICorner")
-    TitleCorner.CornerRadius = UDim.new(0, 8)
-    TitleCorner.Parent = Title
+    -- Key Input Box
+    local inputBox = Instance.new("TextBox")
+    inputBox.PlaceholderText = "Enter your 70-character license key..."
+    inputBox.Size = UDim2.new(0.85, 0, 0, 45)
+    inputBox.Position = UDim2.new(0.075, 0, 0.3, 0)
+    inputBox.BackgroundColor3 = Color3.fromRGB(50, 50, 60)
+    inputBox.TextColor3 = Color3.new(1, 1, 1)
+    inputBox.Font = Enum.Font.Gotham
+    inputBox.TextSize = 16
+    inputBox.ClearTextOnFocus = false
+    inputBox.Parent = mainFrame
     
-    -- Key Input
-    local KeyBox = Instance.new("TextBox")
-    KeyBox.Name = "KeyBox"
-    KeyBox.PlaceholderText = "Enter your 70-character key here..."
-    KeyBox.Size = UDim2.new(0.8, 0, 0, 40)
-    KeyBox.Position = UDim2.new(0.1, 0, 0.2, 0)
-    KeyBox.BackgroundColor3 = Color3.fromRGB(50, 50, 60)
-    KeyBox.TextColor3 = Color3.fromRGB(255, 255, 255)
-    KeyBox.Font = Enum.Font.Gotham
-    KeyBox.TextSize = 16
-    KeyBox.ClearTextOnFocus = false
-    KeyBox.Parent = MainFrame
-    
-    local KeyBoxCorner = Instance.new("UICorner")
-    KeyBoxCorner.CornerRadius = UDim.new(0, 4)
-    KeyBoxCorner.Parent = KeyBox
-    
-    -- Submit Button
-    local SubmitButton = Instance.new("TextButton")
-    SubmitButton.Name = "SubmitButton"
-    SubmitButton.Text = "🔑 ACTIVATE KEY"
-    SubmitButton.Size = UDim2.new(0.8, 0, 0, 45)
-    SubmitButton.Position = UDim2.new(0.1, 0, 0.4, 0)
-    SubmitButton.BackgroundColor3 = Config.UI.Color
-    SubmitButton.TextColor3 = Color3.fromRGB(255, 255, 255)
-    SubmitButton.Font = Enum.Font.GothamBold
-    SubmitButton.TextSize = 18
-    SubmitButton.Parent = MainFrame
-    
-    local SubmitCorner = Instance.new("UICorner")
-    SubmitCorner.CornerRadius = UDim.new(0, 4)
-    SubmitCorner.Parent = SubmitButton
+    -- Activate Button
+    local activateBtn = Instance.new("TextButton")
+    activateBtn.Text = "ACTIVATE"
+    activateBtn.Size = UDim2.new(0.85, 0, 0, 45)
+    activateBtn.Position = UDim2.new(0.075, 0, 0.6, 0)
+    activateBtn.BackgroundColor3 = Color3.fromRGB(0, 180, 0)
+    activateBtn.TextColor3 = Color3.new(1, 1, 1)
+    activateBtn.Font = Enum.Font.GothamBold
+    activateBtn.TextSize = 18
+    activateBtn.Parent = mainFrame
     
     -- Status Label
-    local StatusLabel = Instance.new("TextLabel")
-    StatusLabel.Name = "StatusLabel"
-    StatusLabel.Text = "Enter your key to activate premium features"
-    StatusLabel.Size = UDim2.new(0.8, 0, 0, 30)
-    StatusLabel.Position = UDim2.new(0.1, 0, 0.65, 0)
-    StatusLabel.BackgroundTransparency = 1
-    StatusLabel.TextColor3 = Color3.fromRGB(200, 200, 200)
-    StatusLabel.Font = Enum.Font.Gotham
-    StatusLabel.TextSize = 14
-    StatusLabel.TextWrapped = true
-    StatusLabel.Parent = MainFrame
+    local statusLabel = Instance.new("TextLabel")
+    statusLabel.Text = "Enter your license key to continue"
+    statusLabel.Size = UDim2.new(0.85, 0, 0, 30)
+    statusLabel.Position = UDim2.new(0.075, 0, 0.85, 0)
+    statusLabel.BackgroundTransparency = 1
+    statusLabel.TextColor3 = Color3.new(1, 1, 1)
+    statusLabel.Font = Enum.Font.Gotham
+    statusLabel.TextSize = 14
+    statusLabel.TextWrapped = true
+    statusLabel.Parent = mainFrame
     
-    -- Features List
-    local FeaturesLabel = Instance.new("TextLabel")
-    FeaturesLabel.Name = "FeaturesLabel"
-    FeaturesLabel.Text = "Premium Features: ESP, Aimbot, AutoFarm, Fly, GodMode"
-    FeaturesLabel.Size = UDim2.new(0.8, 0, 0, 40)
-    FeaturesLabel.Position = UDim2.new(0.1, 0, 0.8, 0)
-    FeaturesLabel.BackgroundTransparency = 1
-    FeaturesLabel.TextColor3 = Color3.fromRGB(0, 255, 0)
-    FeaturesLabel.Font = Enum.Font.Gotham
-    FeaturesLabel.TextSize = 12
-    FeaturesLabel.TextWrapped = true
-    FeaturesLabel.Visible = false
-    FeaturesLabel.Parent = MainFrame
+    -- Biến để trả về key
+    local userKey = nil
+    local validationComplete = false
     
-    -- Close Button (for success screen)
-    local CloseButton = Instance.new("TextButton")
-    CloseButton.Name = "CloseButton"
-    CloseButton.Text = "❌ CLOSE"
-    CloseButton.Size = UDim2.new(0.3, 0, 0, 35)
-    CloseButton.Position = UDim2.new(0.35, 0, 0.9, 0)
-    CloseButton.BackgroundColor3 = Color3.fromRGB(255, 50, 50)
-    CloseButton.TextColor3 = Color3.fromRGB(255, 255, 255)
-    CloseButton.Font = Enum.Font.GothamBold
-    CloseButton.TextSize = 14
-    CloseButton.Visible = false
-    CloseButton.Parent = MainFrame
+    -- Button click event
+    activateBtn.MouseButton1Click:Connect(function()
+        local key = inputBox.Text:gsub("%s+", "")
+        
+        if #key ~= 70 then
+            statusLabel.Text = "❌ Key must be exactly 70 characters"
+            statusLabel.TextColor3 = Color3.fromRGB(255, 80, 80)
+            return
+        end
+        
+        -- Disable UI
+        activateBtn.Text = "VALIDATING..."
+        activateBtn.BackgroundColor3 = Color3.fromRGB(100, 100, 100)
+        
+        -- Validate key
+        local isValid, result = ValidateLicense(key)
+        
+        if isValid then
+            -- Thành công
+            statusLabel.Text = "✅ " .. result.message
+            statusLabel.TextColor3 = Color3.fromRGB(0, 255, 0)
+            activateBtn.Text = "SUCCESS!"
+            activateBtn.BackgroundColor3 = Color3.fromRGB(0, 150, 0)
+            
+            -- Lưu key và đánh dấu hoàn thành
+            userKey = key
+            validationComplete = true
+            
+            -- Đóng UI sau 2 giây
+            wait(2)
+            screenGui:Destroy()
+            
+            -- Chạy premium features
+            LoadPremiumFeatures(result)
+        else
+            -- Thất bại
+            statusLabel.Text = result
+            statusLabel.TextColor3 = Color3.fromRGB(255, 80, 80)
+            activateBtn.Text = "ACTIVATE"
+            activateBtn.BackgroundColor3 = Color3.fromRGB(0, 180, 0)
+        end
+    end)
     
-    local CloseCorner = Instance.new("UICorner")
-    CloseCorner.CornerRadius = UDim.new(0, 4)
-    CloseCorner.Parent = CloseButton
+    -- Chờ cho đến khi validation hoàn thành
+    while not validationComplete do
+        wait(0.1)
+    end
     
-    return ScreenGui, KeyBox, SubmitButton, StatusLabel, FeaturesLabel, CloseButton
+    return userKey
+end
+
+-- ==================== PREMIUM FEATURES LOADER ====================
+local function LoadPremiumFeatures(licenseData)
+    print("========================================")
+    print("✅ LICENSE ACTIVATED SUCCESSFULLY!")
+    print("📋 Plan: " .. licenseData.plan:upper())
+    print("⏰ Features: " .. table.concat(licenseData.features, ", "))
+    print("========================================")
+    
+    -- Thông báo cho người dùng
+    game.StarterGui:SetCore("SendNotification", {
+        Title = "Premium Activated",
+        Text = "Welcome! Plan: " .. licenseData.plan:upper(),
+        Icon = "rbxassetid://4483345998",
+        Duration = 5
+    })
+    
+    -- Tải tính năng dựa trên plan
+    if licenseData.plan == "basic" then
+        -- Load basic features
+        -- loadstring(game:HttpGet("https://your-server.com/features/basic.lua"))()
+        print("[Basic] Features loaded")
+        
+    elseif licenseData.plan == "premium" then
+        -- Load premium features
+        -- loadstring(game:HttpGet("https://your-server.com/features/premium.lua"))()
+        print("[Premium] Features loaded")
+        
+    elseif licenseData.plan == "vip" then
+        -- Load VIP features
+        -- loadstring(game:HttpGet("https://your-server.com/features/vip.lua"))()
+        print("[VIP] Features loaded")
+    end
+    
+    -- Ví dụ: Toggle ESP
+    -- Tạo ESP, Aimbot, etc.
+    -- ... code tính năng của bạn ở đây ...
 end
 
 -- ==================== MAIN EXECUTION ====================
 local function Main()
-    -- Create UI
-    local ScreenGui, KeyBox, SubmitButton, StatusLabel, FeaturesLabel, CloseButton = CreateUI()
+    print("========================================")
+    print("🔑 KEY SYSTEM v1.0 - INITIALIZING")
+    print("========================================")
     
-    -- Submit button click event
-    SubmitButton.MouseButton1Click:Connect(function()
-        local key = KeyBox.Text:gsub("%s+", "")  -- Remove whitespace
-        
-        if #key == 0 then
-            StatusLabel.Text = "⚠️ Please enter a key"
-            StatusLabel.TextColor3 = Color3.fromRGB(255, 255, 0)
-            return
-        end
-        
-        if #key ~= Config.KEY_LENGTH then
-            StatusLabel.Text = "⚠️ Key must be 70 characters"
-            StatusLabel.TextColor3 = Color3.fromRGB(255, 100, 100)
-            return
-        end
-        
-        -- Disable button during validation
-        SubmitButton.Text = "VALIDATING..."
-        SubmitButton.BackgroundColor3 = Color3.fromRGB(100, 100, 100)
-        
-        -- Validate key
-        local isValid, result = ValidateKey(key)
-        
-        if isValid then
-            -- Key is valid
-            StatusLabel.Text = "✅ " .. result.message
-            StatusLabel.TextColor3 = Color3.fromRGB(0, 255, 0)
-            
-            -- Show features
-            FeaturesLabel.Text = "🎮 Features: " .. table.concat(result.features, ", ")
-            FeaturesLabel.Visible = true
-            
-            -- Change button to "SUCCESS"
-            SubmitButton.Text = "🎉 SUCCESS!"
-            SubmitButton.BackgroundColor3 = Color3.fromRGB(0, 200, 0)
-            SubmitButton.Visible = false
-            
-            -- Show close button
-            CloseButton.Visible = true
-            
-            -- Load premium features
-            LoadPremiumFeatures(result.features)
-            
-        else
-            -- Key is invalid
-            StatusLabel.Text = result
-            StatusLabel.TextColor3 = Color3.fromRGB(255, 50, 50)
-            
-            -- Reset button
-            SubmitButton.Text = "🔑 ACTIVATE KEY"
-            SubmitButton.BackgroundColor3 = Config.UI.Color
-        end
-    end)
+    -- Phương pháp lấy key: chọn 1 trong 2
+    local userKey = UseHardcodedKey()  -- Dùng key hardcoded
+    -- local userKey = UseUIKeyInput()  -- Hoặc dùng UI nhập key
     
-    -- Close button click event
-    CloseButton.MouseButton1Click:Connect(function()
-        ScreenGui:Destroy()
-    end)
+    if not userKey then
+        warn("❌ No license key provided. Script terminated.")
+        return
+    end
     
-    -- Key input validation
-    KeyBox:GetPropertyChangedSignal("Text"):Connect(function()
-        local text = KeyBox.Text
-        if #text > Config.KEY_LENGTH then
-            KeyBox.Text = string.sub(text, 1, Config.KEY_LENGTH)
-        end
-    end)
+    -- Validate key
+    local isValid, result = ValidateLicense(userKey)
+    
+    if isValid then
+        -- Thành công: Chạy premium features
+        LoadPremiumFeatures(result)
+    else
+        -- Thất bại: Hiển thị lỗi và kết thúc
+        warn("❌ LICENSE ERROR: " .. tostring(result))
+        game:GetService("Players").LocalPlayer:Kick("License Error: " .. tostring(result))
+    end
 end
 
--- ==================== PREMIUM FEATURES LOADER ====================
-function LoadPremiumFeatures(features)
-    print("[PREMIUM] Loading features...")
+-- ==================== ANTI-TAMPER & SECURITY ====================
+-- Các hàm này sẽ được obfuscate mạnh bằng Luraph
+
+local function SecurityChecks()
+    -- Kiểm tra môi trường thực thi
+    if not (syn or fluxus or krnl or isexecutorclosure) then
+        return false, "Invalid execution environment"
+    end
     
-    for _, feature in ipairs(features) do
-        print("[PREMIUM] Enabling: " .. feature)
-        
-        if feature == "ESP" then
-            LoadESP()
-        elseif feature == "Aimbot" then
-            LoadAimbot()
-        elseif feature == "AutoFarm" then
-            LoadAutoFarm()
-        elseif feature == "Fly" then
-            LoadFly()
-        elseif feature == "GodMode" then
-            LoadGodMode()
-        elseif feature == "Speed" then
-            LoadSpeed()
-        elseif feature == "Noclip" then
-            LoadNoclip()
-        elseif feature == "Teleport" then
-            LoadTeleport()
+    -- Chống debug đơn giản
+    if getfenv and debug and debug.getinfo then
+        local info = debug.getinfo(1, "S")
+        if info and info.source and info.source:find("=%[string") then
+            -- Script đang được load từ string (bình thường)
+        else
+            return false, "Tampering detected"
         end
     end
     
-    -- Show welcome message
-    game.StarterGui:SetCore("SendNotification", {
-        Title = "Premium Activated",
-        Text = Config.Messages.Welcome,
-        Icon = "rbxassetid://4483345998",
-        Duration = 5
-    })
+    return true
 end
 
--- ==================== FEATURE IMPLEMENTATIONS ====================
--- Note: These are placeholder functions. You'll need to implement actual features.
+-- ==================== START SCRIPT ====================
 
-function LoadESP()
-    -- ESP implementation
-    print("[FEATURE] ESP loaded")
-    -- Your ESP code here
-end
-
-function LoadAimbot()
-    -- Aimbot implementation
-    print("[FEATURE] Aimbot loaded")
-    -- Your aimbot code here
-end
-
-function LoadAutoFarm()
-    -- AutoFarm implementation
-    print("[FEATURE] AutoFarm loaded")
-    -- Your autofarm code here
-end
-
-function LoadFly()
-    -- Fly implementation
-    print("[FEATURE] Fly loaded")
-    -- Your fly code here
-end
-
-function LoadGodMode()
-    -- GodMode implementation
-    print("[FEATURE] GodMode loaded")
-    -- Your godmode code here
-end
-
-function LoadSpeed()
-    -- Speed implementation
-    print("[FEATURE] Speed loaded")
-    -- Your speed code here
-end
-
-function LoadNoclip()
-    -- Noclip implementation
-    print("[FEATURE] Noclip loaded")
-    -- Your noclip code here
-end
-
-function LoadTeleport()
-    -- Teleport implementation
-    print("[FEATURE] Teleport loaded")
-    -- Your teleport code here
-end
-
--- ==================== EXECUTION ====================
--- Protect from re-execution
-if _G.KeySystemLoaded then
-    game.StarterGui:SetCore("SendNotification", {
-        Title = "Key System",
-        Text = "Script is already running!",
-        Icon = "rbxassetid://4483345998",
-        Duration = 3
-    })
+-- Chạy security checks trước
+local securityOk, securityError = SecurityChecks()
+if not securityOk then
+    warn("🔒 SECURITY ERROR: " .. tostring(securityError))
+    game:GetService("Players").LocalPlayer:Kick("Security violation")
     return
 end
 
-_G.KeySystemLoaded = true
-
--- Run main function with error handling
+-- Chạy script chính
 local success, err = pcall(Main)
 if not success then
-    warn("[KEY SYSTEM ERROR]: " .. err)
-    game.StarterGui:SetCore("SendNotification", {
-        Title = "Key System Error",
-        Text = "Failed to load UI: " .. err,
-        Icon = "rbxassetid://4483345998",
-        Duration = 5
-    })
+    warn("⚠️ SCRIPT ERROR: " .. tostring(err))
 end
-
-print("[KEY SYSTEM] Script loaded successfully!")
 -- script
 print("hello world!")
